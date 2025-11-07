@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>90-Day Transformation Plan (Tracker)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    
+    <!-- PDF/CSV Export Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query, where, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        setLogLevel('Debug');
+
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId = 'loading';
+        let weeklyProgressData = {};
+        
+        let focusHoursChartInstance = null;
+        let jobApplicationChartInstance = null;
+
+        const TARGET_FOCUS_HOURS = {
+            msc: 15,
+            careerBiz: 15,
+            fitness: 10
+        };
+        const TARGET_JOB_APPLICATIONS = Array(12).fill(0).map((_, i) => (i >= 4 && i <= 7 ? 20 : 5)); 
+
+        function wrapLabel(label, maxWidth) {
+            const words = label.split(' ');
+            let lines = [];
+            let currentLine = '';
+            words.forEach(word => {
+                const testLine = currentLine.length === 0 ? word : currentLine + ' ' + word;
+                if (testLine.length > maxWidth) {
+                    lines.push(currentLine);
+                    currentLine = word;
+                } else {
+                    currentLine = testLine;
+                }
+            });
+            lines.push(currentLine);
+            return lines;
+        }
+
+        const tooltipTitleCallback = (tooltipItems) => {
+            const item = tooltipItems[0];
+            let label = item.chart.data.labels[item.dataIndex];
+            if (Array.isArray(label)) {
+                return label.join(' ');
+            } else {
+                return label;
+            }
+        };
+
+        const chartOptionsTemplate = {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: {
+                    position: 'bottom',
+                    labels: {
+                        color: '#0A2463',
+                        font: {
+                            family: 'Inter',
+                        }
+                    }
+                },
+                tooltip: {
+                    callbacks: {
+                        title: tooltipTitleCallback
+                    },
+                    bodyFont: {
+                        family: 'Inter',
+                    },
+                    titleFont: {
+                        family: 'Inter',
+                    }
+                }
+            }
+        };
+
+        function renderFocusHoursChart() {
+            const focusLabels = [
+                'MSc Studies',
+                'Career & Business Research',
+                'Fitness & Prep'
+            ];
+            const currentWeek = parseInt(document.getElementById('weekSelector').value);
+            const data = weeklyProgressData[`week_${currentWeek}`] || {};
+            
+            const targetData = [TARGET_FOCUS_HOURS.msc, TARGET_FOCUS_HOURS.careerBiz, TARGET_FOCUS_HOURS.fitness];
+            const actualData = [
+                data.mscHours || 0,
+                data.careerBizHours || 0,
+                data.fitnessHours || 0
+            ];
+
+            if (focusHoursChartInstance) {
+                focusHoursChartInstance.destroy();
+            }
+
+            const ctxFocus = document.getElementById('focusHoursChart').getContext('2d');
+            focusHoursChartInstance = new Chart(ctxFocus, {
+                type: 'bar',
+                data: {
+                    labels: focusLabels.map(label => wrapLabel(label, 16)),
+                    datasets: [
+                        {
+                            label: 'Target Hours',
+                            data: targetData,
+                            backgroundColor: '#3E92CC', 
+                            borderRadius: 4,
+                            stack: 'Stack 0',
+                        },
+                        {
+                            label: 'Actual Hours',
+                            data: actualData,
+                            backgroundColor: '#D8315B', 
+                            borderRadius: 4,
+                            stack: 'Stack 1',
+                        }
+                    ]
+                },
+                options: {
+                    ...chartOptionsTemplate,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            max: 20,
+                            ticks: { color: '#0A2463' }
+                        },
+                        x: {
+                            ticks: { 
+                                color: '#0A2463',
+                                font: { family: 'Inter' }
+                            }
+                        }
+                    },
+                    plugins: {
+                        ...chartOptionsTemplate.plugins,
+                        legend: { display: true }
+                    }
+                }
+            });
+             document.getElementById('currentWeekFocus').textContent = currentWeek;
+        }
+
+        function renderJobApplicationChart() {
+            const jobLabels = Array.from({length: 12}, (_, i) => `Week ${i + 1}`);
+            const actualData = jobLabels.map((_, i) => weeklyProgressData[`week_${i + 1}`]?.jobApplications || 0);
+
+            if (jobApplicationChartInstance) {
+                jobApplicationChartInstance.destroy();
+            }
+
+            const ctxJob = document.getElementById('jobApplicationChart').getContext('2d');
+            jobApplicationChartInstance = new Chart(ctxJob, {
+                type: 'line',
+                data: {
+                    labels: jobLabels,
+                    datasets: [
+                        {
+                            label: 'Target Applications',
+                            data: TARGET_JOB_APPLICATIONS,
+                            borderColor: '#3E92CC',
+                            backgroundColor: '#3E92CC40',
+                            fill: true,
+                            tension: 0.2
+                        },
+                        {
+                            label: 'Actual Applications',
+                            data: actualData,
+                            borderColor: '#D8315B',
+                            backgroundColor: '#D8315B40',
+                            fill: false,
+                            tension: 0.2
+                        }
+                    ]
+                },
+                options: {
+                    ...chartOptionsTemplate,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            max: 25,
+                            ticks: { color: '#0A2463' }
+                        },
+                        x: {
+                            ticks: { color: '#0A2463' }
+                        }
+                    }
+                }
+            });
+        }
+
+        function updateTrackerInputs() {
+            const currentWeek = parseInt(document.getElementById('weekSelector').value);
+            const data = weeklyProgressData[`week_${currentWeek}`] || {};
+            document.getElementById('mscHoursActual').value = data.mscHours || '';
+            document.getElementById('careerBizHoursActual').value = data.careerBizHours || '';
+            document.getElementById('fitnessHoursActual').value = data.fitnessHours || '';
+            document.getElementById('jobApplicationsActual').value = data.jobApplications || '';
+            
+            document.getElementById('mscHoursTarget').textContent = TARGET_FOCUS_HOURS.msc;
+            document.getElementById('careerBizHoursTarget').textContent = TARGET_FOCUS_HOURS.careerBiz;
+            document.getElementById('fitnessHoursTarget').textContent = TARGET_FOCUS_HOURS.fitness;
+            
+            const jobAppTarget = TARGET_JOB_APPLICATIONS[currentWeek - 1];
+            document.getElementById('jobApplicationsTarget').textContent = jobAppTarget;
+            document.getElementById('jobAppTargetDisplay').textContent = currentWeek; 
+        }
+
+        async function saveWeeklyProgress() {
+            const weekNumber = document.getElementById('weekSelector').value;
+            const mscHours = parseFloat(document.getElementById('mscHoursActual').value) || 0;
+            const careerBizHours = parseFloat(document.getElementById('careerBizHoursActual').value) || 0;
+            const fitnessHours = parseFloat(document.getElementById('fitnessHoursActual').value) || 0;
+            const jobApplications = parseInt(document.getElementById('jobApplicationsActual').value) || 0;
+
+            const docRef = doc(db, `artifacts/${appId}/users/${userId}/weekly_progress`, `week_${weekNumber}`);
+            
+            try {
+                await setDoc(docRef, {
+                    mscHours,
+                    careerBizHours,
+                    fitnessHours,
+                    jobApplications,
+                }, { merge: true });
+                document.getElementById('saveStatus').textContent = `Progress saved for Week ${weekNumber}!`;
+                document.getElementById('saveStatus').classList.remove('text-red-500');
+                document.getElementById('saveStatus').classList.add('text-gemini-blue');
+            } catch (e) {
+                console.error("Error saving document: ", e);
+                document.getElementById('saveStatus').textContent = "Error saving progress.";
+                document.getElementById('saveStatus').classList.remove('text-gemini-blue');
+                document.getElementById('saveStatus').classList.add('text-red-500');
+            }
+        }
+
+        function setupWeeklyProgressListener() {
+            const progressCollection = collection(db, `artifacts/${appId}/users/${userId}/weekly_progress`);
+            onSnapshot(progressCollection, (snapshot) => {
+                weeklyProgressData = {};
+                snapshot.forEach((doc) => {
+                    weeklyProgressData[doc.id] = doc.data();
+                });
+                updateTrackerInputs(); 
+                renderFocusHoursChart();
+                renderJobApplicationChart();
+            }, (error) => {
+                console.error("Error setting up snapshot listener:", error);
+                document.getElementById('saveStatus').textContent = "Error connecting to tracker data.";
+                document.getElementById('saveStatus').classList.remove('text-gemini-blue');
+                document.getElementById('saveStatus').classList.add('text-red-500');
+            });
+        }
+
+        async function initFirebase() {
+            if (Object.keys(firebaseConfig).length === 0) {
+                console.error("Firebase config is missing.");
+                return;
+            }
+            
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    setupWeeklyProgressListener();
+                } else if (initialAuthToken) {
+                    try {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                    } catch (error) {
+                        console.error("Custom token sign-in failed, falling back to anonymous:", error);
+                        await signInAnonymously(auth);
+                    }
+                } else {
+                    await signInAnonymously(auth);
+                }
+            });
+        }
+
+        
+        function openModal(title) {
+            document.getElementById('modalTitle').textContent = title;
+            document.getElementById('modalContent').innerHTML = '';
+            document.getElementById('modalLoading').classList.remove('hidden');
+            const modal = document.getElementById('resultModal');
+            modal.classList.remove('opacity-0', 'pointer-events-none');
+        }
+
+        function closeModal() {
+            const modal = document.getElementById('resultModal');
+            modal.classList.add('opacity-0', 'pointer-events-none');
+            document.getElementById('modalLoading').classList.add('hidden');
+        }
+
+        async function generateGeminiContent(userQuery, systemPrompt, title) {
+            openModal(title);
+            document.getElementById('modalContent').innerHTML = '';
+            
+            const apiKey = ""
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                }
+            };
+
+            const maxRetries = 5;
+            let delay = 1000; 
+
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.status === 429 && i < maxRetries - 1) {
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        delay *= 2; 
+                        continue;
+                    }
+
+                    if (!response.ok) {
+                        throw new Error(`API call failed with status: ${response.status}`);
+                    }
+
+                    const result = await response.json();
+                    const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                    document.getElementById('modalLoading').classList.add('hidden');
+                    document.getElementById('modalContent').textContent = text || 'Error: Could not retrieve generated content.';
+                    return;
+
+                } catch (error) {
+                    document.getElementById('modalLoading').classList.add('hidden');
+                    document.getElementById('modalContent').textContent = `An error occurred: ${error.message}`;
+                    return;
+                }
+            }
+            document.getElementById('modalLoading').classList.add('hidden');
+            document.getElementById('modalContent').textContent = 'Error: Failed to connect to the AI service after multiple retries.';
+        }
+        
+        // --- NEW EXPORT FUNCTIONS ---
+        
+        window.exportDashboardToPDF = async function() {
+            const mainContent = document.getElementById('mainContent');
+            if (!mainContent) {
+                console.error("Main content element not found.");
+                return;
+            }
+
+            try {
+                document.getElementById('saveStatus').textContent = "Generating PDF...";
+                document.getElementById('saveStatus').classList.remove('text-red-500');
+                document.getElementById('saveStatus').classList.add('text-gemini-blue');
+                
+                // Temporarily hide the modal and the tracker inputs for cleaner PDF output
+                const modal = document.getElementById('resultModal');
+                const tracker = document.getElementById('trackerInputs');
+                modal.style.display = 'none';
+                tracker.style.display = 'none';
+                
+                const canvas = await html2canvas(mainContent, {
+                    scale: 2, 
+                    useCORS: true, 
+                    logging: false, 
+                    windowWidth: mainContent.scrollWidth, 
+                    windowHeight: mainContent.scrollHeight 
+                });
+
+                const { jsPDF } = window.jspdf;
+                const imgData = canvas.toDataURL('image/jpeg', 1.0);
+                const pdf = new jsPDF('p', 'mm', 'a4');
+                const imgProps = pdf.getImageProperties(imgData);
+                const pdfWidth = pdf.internal.pageSize.getWidth();
+                const pdfHeight = (imgProps.height * pdfWidth) / imgProps.width;
+
+                pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight);
+                pdf.save("90-Day_Dashboard_Snapshot.pdf");
+
+                document.getElementById('saveStatus').textContent = "PDF successfully exported!";
+                
+                modal.style.display = 'flex';
+                tracker.style.display = 'block';
+
+            } catch (error) {
+                console.error("Error generating PDF:", error);
+                document.getElementById('saveStatus').textContent = "Error exporting PDF.";
+                tracker.style.display = 'block';
+                modal.style.display = 'flex';
+            }
+        }
+
+        window.exportDataToCSV = function() {
+            if (Object.keys(weeklyProgressData).length === 0) {
+                document.getElementById('saveStatus').textContent = "No data recorded to export.";
+                document.getElementById('saveStatus').classList.remove('text-gemini-blue');
+                document.getElementById('saveStatus').classList.add('text-red-500');
+                return;
+            }
+
+            document.getElementById('saveStatus').textContent = "Generating CSV...";
+            document.getElementById('saveStatus').classList.remove('text-red-500');
+            document.getElementById('saveStatus').classList.add('text-gemini-blue');
+
+            const headers = "Week,MSc_Target,MSc_Actual,CareerBiz_Target,CareerBiz_Actual,Fitness_Target,Fitness_Actual,JobApp_Target,JobApp_Actual\n";
+            let csv = headers;
+            
+            for (let i = 1; i <= 12; i++) {
+                const weekKey = `week_${i}`;
+                const data = weeklyProgressData[weekKey] || {};
+                const weekTargetJob = TARGET_JOB_APPLICATIONS[i - 1];
+
+                csv += `${i},`;
+                csv += `${TARGET_FOCUS_HOURS.msc},${data.mscHours || 0},`;
+                csv += `${TARGET_FOCUS_HOURS.careerBiz},${data.careerBizHours || 0},`;
+                csv += `${TARGET_FOCUS_HOURS.fitness},${data.fitnessHours || 0},`;
+                csv += `${weekTargetJob},${data.jobApplications || 0}\n`;
+            }
+
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement("a");
+            const url = URL.createObjectURL(blob);
+            link.setAttribute("href", url);
+            link.setAttribute("download", "90-Day_Progress_Data.csv");
+            link.style.visibility = 'hidden';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            
+            document.getElementById('saveStatus').textContent = "Data successfully exported to CSV!";
+        }
+
+        // --- GEMINI API WRAPPERS ---
+        window.generateNetworkingMessage = function() {
+            const jobTitle = document.getElementById('jobTitleInput').value.trim();
+            if (!jobTitle) {
+                document.getElementById('jobTitleInput').placeholder = "Job Role Required!";
+                return;
+            }
+
+            const systemPrompt = "You are a professional career coach. Write a single, highly effective, 4-sentence maximum LinkedIn connection request message draft for a job seeker targeting a visa-sponsored role. The tone should be professional, respectful, and focused on networking, not directly asking for a job. The message must reference the user's MSc work/full-time work balance as evidence of ambition. Output only the message text.";
+            const userQuery = `Draft a LinkedIn connection request message for a recruiter/hiring manager for the role: ${jobTitle}. The user is balancing a full-time job and a part-time MSc.`;
+            generateGeminiContent(userQuery, systemPrompt, "✨ Draft Networking Hook");
+        }
+
+        window.generateStudyOutline = function() {
+            const moduleTopic = document.getElementById('moduleTopicInput').value.trim();
+            if (!moduleTopic) {
+                document.getElementById('moduleTopicInput').placeholder = "Module Topic Required!";
+                return;
+            }
+
+            const systemPrompt = "You are an expert academic tutor. Generate a high-impact, focused 3-hour study session outline for a student aiming for a distinction. The outline must be structured into three one-hour blocks, detailing specific activities (e.g., Active Recall, Problem Solving, Concept Mapping). Output the outline using clear markdown formatting (headings and bullet points).";
+            const userQuery = `Create a 3-hour study session outline for the topic: ${moduleTopic}.`;
+            generateGeminiContent(userQuery, systemPrompt, "✨ High-Impact Study Outline");
+        }
+
+        window.generateVettingQuestions = function() {
+            const industry = document.getElementById('businessIndustryInput').value.trim();
+            if (!industry) {
+                document.getElementById('businessIndustryInput').placeholder = "Industry Required!";
+                return;
+            }
+
+            const systemPrompt = "You are a private equity analyst. Generate 3 high-leverage, insightful due diligence questions for acquiring a small business in the specified industry. Focus on non-obvious risks, scalability, and defensibility. Output only the three questions, numbered.";
+            const userQuery = `Generate 3 killer due diligence questions for acquiring a small business in the ${industry} industry.`;
+            generateGeminiContent(userQuery, systemPrompt, "✨ Acquisition Vetting Questions");
+        }
+        
+        window.closeModal = closeModal;
+        window.saveWeeklyProgress = saveWeeklyProgress;
+
+        document.addEventListener('DOMContentLoaded', () => {
+            initFirebase();
+            
+            document.getElementById('weekSelector').addEventListener('change', () => {
+                updateTrackerInputs();
+                renderFocusHoursChart();
+            });
+            
+            const ctxTime = document.getElementById('timeAllocationChart').getContext('2d');
+            new Chart(ctxTime, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Sleep/Recovery', 'Full-Time Work', 'Buffer/Admin', 'MSc Studies', 'Career & Biz', 'Fitness & Prep'],
+                    datasets: [{
+                        label: 'Hours per Week',
+                        data: [56, 40, 32, 15, 15, 10],
+                        backgroundColor: [
+                            '#0A2463', 
+                            '#3E92CC', 
+                            '#D1D5DB', 
+                            '#D8315B', 
+                            '#A5D8FF', 
+                            '#6B7280'  
+                        ],
+                        borderColor: '#ffffff',
+                        borderWidth: 2
+                    }]
+                },
+                options: {
+                    ...chartOptionsTemplate,
+                    plugins: {
+                        ...chartOptionsTemplate.plugins,
+                        legend: {
+                            ...chartOptionsTemplate.plugins.legend,
+                            position: 'right',
+                        }
+                    }
+                }
+            });
+            
+            const ctxFitness = document.getElementById('fitnessChart').getContext('2d');
+            new Chart(ctxFitness, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Nutrition (80%)', 'Training (20%)'],
+                    datasets: [{
+                        label: 'Focus',
+                        data: [80, 20],
+                        backgroundColor: [
+                            '#0A2463',
+                            '#D8315B'
+                        ],
+                        borderColor: '#ffffff',
+                        borderWidth: 2
+                    }]
+                },
+                options: chartOptionsTemplate
+            });
+        });
+    </script>
+</head>
+<body class="bg-gray-50 font-sans text-primary">
+
+    
+    <header class="bg-primary text-white p-8 shadow-lg">
+        <div class="container mx-auto max-w-6xl text-center">
+            <h1 class="text-3xl md:text-5xl font-bold">My 90-Day High-Impact Transformation</h1>
+            <p class="text-xl mt-2 text-light-accent">A Visual Dashboard for a 3-Month Sprint, Now with AI Tools & Tracker</p>
+        </div>
+    </header>
+
+    
+    <main id="mainContent" class="container mx-auto max-w-6xl p-4 md:p-8">
+
+        
+        <section class="bg-white rounded-lg shadow-md p-6 mb-8">
+            <h2 class="text-2xl font-bold text-center mb-6">The Foundation: Weekly Time Allocation (168 Hours)</h2>
+            <p class="text-center text-base-gray max-w-3xl mx-auto mb-6">
+                Success in this 90-day sprint depends on deliberate time management. This chart breaks down the entire 168-hour week, with sleep and work as the non-negotiable anchors, freeing up dedicated focus blocks for all four goals.
+            </p>
+            <div class="w-full max-w-2xl mx-auto h-80 md:h-96 max-h-[450px]">
+                <canvas id="timeAllocationChart"></canvas>
+            </div>
+        </section>
+
+        
+        <section class="mb-8">
+            <h2 class="text-2xl font-bold text-center mb-6">The 90-Day Goals Dashboard</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+
+                
+                <div class="bg-white rounded-lg shadow-md p-6 flex flex-col">
+                    <h3 class="text-xl font-bold mb-4 text-secondary flex items-center">
+                        <span class="text-2xl mr-3">🎯</span>
+                        Goal 1: Land Visa-Sponsored Job (UK/EU)
+                    </h3>
+                    <p class="text-base-gray mb-6 flex-grow">A surgically precise 3-month timeline to identify, apply, and secure a sponsored role. The focus is on quality outreach and high-volume, targeted applications.</p>
+                    
+                    <ol class="relative border-l border-gray-200 ml-3 mb-6">                  
+                        <li class="mb-6 ml-6">            
+                            <span class="absolute flex items-center justify-center w-6 h-6 bg-secondary rounded-full -left-3 ring-8 ring-white">
+                                <span class="text-white font-bold text-sm">1</span>
+                            </span>
+                            <h4 class="flex items-center mb-1 text-lg font-semibold text-primary">Month 1: Preparation</h4>
+                            <p class="text-sm font-normal text-base-gray">Identify sponsor lists, refactor CV/LinkedIn, and begin personalized networking outreach.</p>
+                        </li>
+                        <li class="mb-6 ml-6">
+                            <span class="absolute flex items-center justify-center w-6 h-6 bg-secondary rounded-full -left-3 ring-8 ring-white">
+                                <span class="text-white font-bold text-sm">2</span>
+                            </span>
+                            <h4 class="flex items-center mb-1 text-lg font-semibold text-primary">Month 2: Application Blitz</h4>
+                            <p class="text-sm font-normal text-base-gray">Execute high-volume (20+/week) targeted applications and practice technical/behavioral interviews.</p>
+                        </li>
+                        <li class="ml-6">
+                            <span class="absolute flex items-center justify-center w-6 h-6 bg-secondary rounded-full -left-3 ring-8 ring-white">
+                                <span class="text-white font-bold text-sm">3</span>
+                            </span>
+                            <h4 class="flex items-center mb-1 text-lg font-semibold text-primary">Month 3: Interview & Close</h4>
+                            <p class="text-sm font-normal text-base-gray">Shift 100% of career time to interview prep, calls, and negotiating the offer and sponsorship.</p>
+                        </li>
+                    </ol>
+
+                    <hr class="my-4 border-gray-200">
+                    <h4 class="text-lg font-semibold mb-2 text-primary">✨ LinkedIn Message Generator</h4>
+                    <p class="text-sm text-base-gray mb-3">Draft a concise networking message for recruiters or hiring managers at target companies.</p>
+                    <input type="text" id="jobTitleInput" placeholder="Target Job Role (e.g., Senior Data Analyst)" class="w-full p-2 border border-gray-300 rounded-lg mb-3 focus:ring-secondary focus:border-secondary">
+                    <button onclick="generateNetworkingMessage()" class="w-full bg-gemini-blue text-white p-3 rounded-lg font-semibold hover:bg-green-600 transition duration-150 shadow-md">
+                        ✨ Draft Networking Hook
+                    </button>
+                </div>
+
+                
+                <div class="bg-white rounded-lg shadow-md p-6 flex flex-col">
+                    <h3 class="text-xl font-bold mb-4 text-accent flex items-center">
+                        <span class="text-2xl mr-3">🎓</span>
+                        Goal 2: Aim for MSc Distinction
+                    </h3>
+                    <p class="text-base-gray mb-6 flex-grow">A recovery and high-performance plan to achieve distinction by focusing on high-weight modules and leveraging existing professional skills.</p>
+                    
+                    <div class="grid grid-cols-2 gap-4 text-center">
+                        <div class="bg-gray-50 rounded-lg p-4">
+                            <span class="text-4xl font-bold text-accent">15</span>
+                            <p class="text-sm font-semibold text-base-gray">Hours / Week</p>
+                        </div>
+                        <div class="bg-gray-50 rounded-lg p-4">
+                            <span class="text-4xl font-bold text-accent">100%</span>
+                            <p class="text-sm font-semibold text-base-gray">Deep Work Focus</p>
+                        </div>
+                    </div>
+                    <p class="text-base-gray mt-6 text-sm">
+                        Strategy involves triaging modules by weight, recovering from the "rough module," and scheduling all 15 hours as non-negotiable deep work sessions with tangible outputs.
+                    </p>
+
+                    <hr class="my-4 border-gray-200">
+                    <h4 class="text-lg font-semibold mb-2 text-primary">✨ Study Session Outliner</h4>
+                    <p class="text-sm text-base-gray mb-3">Create a high-impact, 3-hour study outline for a difficult module topic.</p>
+                    <input type="text" id="moduleTopicInput" placeholder="Module Topic (e.g., Advanced Econometrics)" class="w-full p-2 border border-gray-300 rounded-lg mb-3 focus:ring-secondary focus:border-secondary">
+                    <button onclick="generateStudyOutline()" class="w-full bg-gemini-blue text-white p-3 rounded-lg font-semibold hover:bg-green-600 transition duration-150 shadow-md">
+                        ✨ Generate 3-Hour Outline
+                    </button>
+                </div>
+
+                
+                <div class="bg-white rounded-lg shadow-md p-6 flex flex-col">
+                    <h3 class="text-xl font-bold mb-4 text-secondary flex items-center">
+                        <span class="text-2xl mr-3">💪</span>
+                        Goal 3: Get in Best Shape
+                    </h3>
+                    <p class="text-base-gray mb-6 flex-grow">This goal is achieved through efficiency, treating nutrition as 80% of the effort and training as the remaining 20%.</p>
+                    
+                    <div class="w-full max-w-xs mx-auto h-64 max-h-64">
+                        <canvas id="fitnessChart"></canvas>
+                    </div>
+
+                    <ul class="text-sm text-base-gray mt-6 space-y-2">
+                        <li><strong>Nutrition (80%):</strong> Consistent caloric deficit, high protein focus, and 5 hours/week of meal prep to eliminate decision fatigue.</li>
+                        <li><strong>Training (20%):</strong> 4 high-efficiency (45-60 min) sessions per week (compound lifts or HIIT) plus 8k-10k daily steps.</li>
+                    </ul>
+                </div>
+
+                
+                <div class="bg-white rounded-lg shadow-md p-6 flex flex-col">
+                    <h3 class="text-xl font-bold mb-4 text-accent flex items-center">
+                        <span class="text-2xl mr-3">💼</span>
+                        Goal 4: Business Acquisition Decision
+                    </h3>
+                    <p class="text-base-gray mb-6 flex-grow">The 90-day goal is not to *buy* a business, but to complete a rigorous validation process and make a final "Go/No-Go" decision.</p>
+
+                    <ol class="relative border-l border-gray-200 ml-3 mb-6">                  
+                        <li class="mb-6 ml-6">            
+                            <span class="absolute flex items-center justify-center w-6 h-6 bg-accent rounded-full -left-3 ring-8 ring-white">
+                                <span class="text-white font-bold text-sm">1</span>
+                            </span>
+                            <h4 class="flex items-center mb-1 text-lg font-semibold text-primary">Month 1: Niche Selection</h4>
+                            <p class="text-sm font-normal text-base-gray">Identify 3-5 industries of expertise, decide on an acquisition model, and research market valuations.</p>
+                        </li>
+                        <li class="mb-6 ml-6">
+                            <span class="absolute flex items-center justify-center w-6 h-6 bg-accent rounded-full -left-3 ring-8 ring-white">
+                                <span class="text-white font-bold text-sm">2</span>
+                            </span>
+                            <h4 class="flex items-center mb-1 text-lg font-semibold text-primary">Month 2: Validation</h4>
+                            <p class="text-sm font-normal text-base-gray">Select top 2 niches, create due diligence checklists, build financial models, and engage with brokers.</p>
+                        </li>
+                        <li class="ml-6">
+                            <span class="absolute flex items-center justify-center w-6 h-6 bg-accent rounded-full -left-3 ring-8 ring-white">
+                                <span class="text-white font-bold text-sm">3</span>
+                            </span>
+                            <h4 class="flex items-center mb-1 text-lg font-semibold text-primary">Month 3: Decision Point</h4>
+                            <p class="text-sm font-normal text-base-gray">Compare the 2 niches and formally commit to one: Target Acquisition, Build from Scratch, or Postpone.</p>
+                        </li>
+                    </ol>
+
+                    <hr class="my-4 border-gray-200">
+                    <h4 class="text-lg font-semibold mb-2 text-primary">✨ Acquisition Vetting Questions</h4>
+                    <p class="text-sm text-base-gray mb-3">Generate 3 high-leverage due diligence questions based on an industry.</p>
+                    <input type="text" id="businessIndustryInput" placeholder="Target Industry (e.g., SaaS, E-commerce, Local Service)" class="w-full p-2 border border-gray-300 rounded-lg mb-3 focus:ring-secondary focus:border-secondary">
+                    <button onclick="generateVettingQuestions()" class="w-full bg-gemini-blue text-white p-3 rounded-lg font-semibold hover:bg-green-600 transition duration-150 shadow-md">
+                        ✨ Get 3 Killer Questions
+                    </button>
+                </div>
+
+            </div>
+        </section>
+
+        
+        <section class="mb-8">
+            <h2 class="text-2xl font-bold text-center mb-6">Weekly Progress Tracker & KPIs</h2>
+            
+            <div id="trackerInputs" class="bg-white rounded-lg shadow-xl p-6 mb-8 max-w-2xl mx-auto border-t-4 border-secondary">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-bold text-primary">Record Week <span id="jobAppTargetDisplay" class="text-secondary">5</span> Progress</h3>
+                    <select id="weekSelector" class="p-2 border border-gray-300 rounded-lg text-base-gray font-semibold">
+                        <option value="1">Week 1</option>
+                        <option value="2">Week 2</option>
+                        <option value="3">Week 3</option>
+                        <option value="4">Week 4</option>
+                        <option value="5">Week 5 (Blitz)</option>
+                        <option value="6">Week 6 (Blitz)</option>
+                        <option value="7">Week 7 (Blitz)</option>
+                        <option value="8">Week 8 (Blitz)</option>
+                        <option value="9">Week 9</option>
+                        <option value="10">Week 10</option>
+                        <option value="11">Week 11</option>
+                        <option value="12">Week 12</option>
+                    </select>
+                </div>
+
+                <div class="grid grid-cols-2 gap-4">
+                    
+                    <div class="col-span-2 sm:col-span-1">
+                        <label for="mscHoursActual" class="block text-sm font-medium text-base-gray">MSc Studies (Target: <span id="mscHoursTarget"></span>)</label>
+                        <input type="number" step="0.5" id="mscHoursActual" placeholder="Actual Hours" class="mt-1 w-full p-2 border border-gray-300 rounded-lg">
+                    </div>
+                    <div class="col-span-2 sm:col-span-1">
+                        <label for="careerBizHoursActual" class="block text-sm font-medium text-base-gray">Career & Biz (Target: <span id="careerBizHoursTarget"></span>)</label>
+                        <input type="number" step="0.5" id="careerBizHoursActual" placeholder="Actual Hours" class="mt-1 w-full p-2 border border-gray-300 rounded-lg">
+                    </div>
+                    <div class="col-span-2 sm:col-span-1">
+                        <label for="fitnessHoursActual" class="block text-sm font-medium text-base-gray">Fitness & Prep (Target: <span id="fitnessHoursTarget"></span>)</label>
+                        <input type="number" step="0.5" id="fitnessHoursActual" placeholder="Actual Hours" class="mt-1 w-full p-2 border border-gray-300 rounded-lg">
+                    </div>
+                    <div class="col-span-2 sm:col-span-1">
+                        <label for="jobApplicationsActual" class="block text-sm font-medium text-base-gray">Job Applications (Target: <span id="jobApplicationsTarget"></span>)</label>
+                        <input type="number" step="1" id="jobApplicationsActual" placeholder="Actual Count" class="mt-1 w-full p-2 border border-gray-300 rounded-lg">
+                    </div>
+                </div>
+
+                <button onclick="saveWeeklyProgress()" class="mt-6 w-full bg-secondary text-white p-3 rounded-lg font-semibold hover:bg-primary transition duration-150 shadow-md">
+                    Save Weekly Progress
+                </button>
+                <p id="saveStatus" class="mt-3 text-center text-sm font-medium h-4"></p>
+                
+                <div class="grid grid-cols-2 gap-3 mt-4">
+                    <button onclick="exportDashboardToPDF()" class="bg-accent text-white p-3 rounded-lg font-semibold text-sm hover:bg-red-700 transition duration-150 shadow-md flex items-center justify-center">
+                        <span class="mr-2 text-lg">📄</span> Export Dashboard (PDF)
+                    </button>
+                    <button onclick="exportDataToCSV()" class="bg-gray-700 text-white p-3 rounded-lg font-semibold text-sm hover:bg-gray-800 transition duration-150 shadow-md flex items-center justify-center">
+                        <span class="mr-2 text-lg">💾</span> Export Data (CSV)
+                    </button>
+                </div>
+            </div>
+
+            
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+                
+                <div class="bg-white rounded-lg shadow-md p-6">
+                    <h3 class="text-xl font-bold text-center mb-4">Focus Hours: Target vs. Actual (Current Week)</h3>
+                    <p class="text-center text-sm text-base-gray mb-4">Compares your saved hours against the required minimums for Week <span id="currentWeekFocus">5</span>.</p>
+                    <div class="w-full max-w-xl mx-auto h-80 md:h-96 max-h-96">
+                        <canvas id="focusHoursChart"></canvas>
+                    </div>
+                </div>
+
+                
+                <div class="bg-white rounded-lg shadow-md p-6">
+                    <h3 class="text-xl font-bold text-center mb-4">Job Applications: 90-Day Trend</h3>
+                    <p class="text-center text-sm text-base-gray mb-4">Tracks your actual job applications against the target blitz period (Weeks 5-8).</p>
+                    <div class="w-full max-w-xl mx-auto h-80 md:h-96 max-h-96">
+                        <canvas id="jobApplicationChart"></canvas>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        
+        <section class="bg-primary text-white rounded-lg shadow-md p-8 mb-8">
+            <h2 class="text-2xl font-bold text-center mb-6">Core Principles for Success (Anti-Burnout)</h2>
+            <ul class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 text-center">
+                <li class="bg-white/10 p-4 rounded-lg">
+                    <span class="text-4xl">🔄</span>
+                    <h4 class="text-lg font-semibold mt-2">Batching</h4>
+                    <p class="text-sm opacity-90">Combine similar tasks (e.g., meal prep, application tailoring) into single blocks to save time.</p>
+                </li>
+                <li class="bg-white/10 p-4 rounded-lg">
+                    <span class="text-4xl">🗓️</span>
+                    <h4 class="text-lg font-semibold mt-2">The Weekend Rule</h4>
+                    <p class="text-sm opacity-90">One day for mandatory deep work (MSc/Job), one day for prep (meals) and true rest.</p>
+                </li>
+                <li class="bg-white/10 p-4 rounded-lg">
+                    <span class="text-4xl">📵</span>
+                    <h4 class="text-lg font-semibold mt-2">Minimal Distractions</h4>
+                    <p class="text-sm opacity-90">Time is the most valuable asset. Remove time-wasting apps for the 90-day duration.</p>
+                </li>
+                <li class="bg-white/10 p-4 rounded-lg">
+                    <span class="text-4xl">📊</span>
+                    <h4 class="text-lg font-semibold mt-2">Track Everything</h4>
+                    <p class="text-sm opacity-90">Track calories, study hours, applications, and workouts. Seeing progress fuels motivation.</p>
+                </li>
+            </ul>
+        </section>
+    </main>
+
+    <footer class="text-center p-6 text-base-gray text-sm">
+        <p>A 90-Day Plan. Visualized.</p>
+    </footer>
+
+    
+    <div id="resultModal" class="modal fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50 opacity-0 pointer-events-none">
+        <div class="bg-white rounded-xl shadow-2xl p-6 w-11/12 max-w-2xl transform transition-all duration-300 translate-y-4">
+            <h3 id="modalTitle" class="text-2xl font-bold mb-4 text-primary">AI-Powered Result</h3>
+            <p id="modalLoading" class="text-base-gray text-center p-4 hidden">
+                Generating content... Please wait.
+                <span class="block mt-2 text-3xl animate-pulse">✨</span>
+            </p>
+            <div id="modalContent" class="text-base-gray overflow-y-auto max-h-[70vh] whitespace-pre-wrap"></div>
+            <button onclick="closeModal()" class="mt-6 w-full bg-accent text-white p-3 rounded-lg font-semibold hover:bg-red-700 transition duration-150 shadow-md">
+                Close
+            </button>
+        </div>
+    </div>
+</body>
+</html>
